@@ -1,0 +1,93 @@
+name: Verify Kdecord 0.2.7 downloads
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-kdecord-027.yml']
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - name: Verify the published installer and smoke-test the packaged native terminal
+        shell: bash
+        run: |
+          set -euo pipefail
+          input="$RUNNER_TEMP/Kdecord.dmg"
+          dest="$RUNNER_TEMP/mount"
+          mkdir -p "$dest"
+          trap 'hdiutil detach "$dest" >/dev/null 2>&1 || true' EXIT
+          curl -fLsS --retry 3 https://github.com/kaungkhantko26/kdecord-site/releases/download/v0.2.7/Kdecord-0.2.7-Apple-Silicon.dmg -o "$input"
+          printf '%s  %s\n' 700cf0583a8c07d86f1499f23764c56d89894c030eccf20b91b26148b7b001cd "$input" | shasum -a 256 -c
+          hdiutil verify "$input"
+          hdiutil attach -readonly -nobrowse -mountpoint "$dest" "$input"
+          test "$(readlink "$dest/Applications")" = /Applications
+          test -s "$dest/Kdecord.app/Contents/Resources/NextEditor-LICENSE.txt"
+          test -s "$dest/Kdecord.app/Contents/Resources/app/workspace.cjs"
+          codesign --verify --deep --strict "$dest/Kdecord.app"
+          python3 -m venv "$RUNNER_TEMP/layout-env"
+          source "$RUNNER_TEMP/layout-env/bin/activate"
+          python -m pip install 'ds-store==1.3.4' 'mac-alias==2.2.4'
+          test -x "$dest/Kdecord.app/Contents/Resources/app/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"
+          cat > "$RUNNER_TEMP/pty-smoke.cjs" <<'JS'
+          const pty=require(process.argv[2]);
+          const shell=pty.spawn("/bin/zsh",["-f"],{name:"xterm-256color",cwd:"/tmp",cols:80,rows:24,env:process.env});
+          let data="";
+          const deadline=setTimeout(()=>{shell.kill();console.error(data);process.exit(1);},7000);
+          shell.onData(chunk=>{
+            data+=chunk;
+            if (/KDECORD-PASS:\/tmp\r?\n/.test(data)) {
+              clearTimeout(deadline); shell.kill(); console.log("Native Mac pseudo-terminal output verified"); process.exit(0);
+            }
+          });
+          shell.write("printf 'KDECORD-PASS:%s\\n' \"$PWD\"\r");
+          JS
+          ELECTRON_RUN_AS_NODE=1 "$dest/Kdecord.app/Contents/MacOS/Electron" "$RUNNER_TEMP/pty-smoke.cjs" "$dest/Kdecord.app/Contents/Resources/app/node_modules/node-pty"
+          python - "$dest" <<'PY'
+          import sys
+          from pathlib import Path
+          from ds_store import DSStore
+          from mac_alias import Alias
+          with DSStore.open(str(Path(sys.argv[1]) / ".DS_Store"), "r") as store:
+              options = store["."]["icvp"]
+              assert options["backgroundType"] == 2 and options["iconSize"] == 120
+              assert tuple(store["Kdecord.app"]["Iloc"]) == (225, 240)
+              assert tuple(store["Applications"]["Iloc"]) == (525, 240)
+              assert Alias.from_bytes(options["backgroundImageAlias"]).target.filename == ".background.png"
+          PY
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Smoke-test the packaged Windows ConPTY in Electron
+        shell: pwsh
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'kdecord.zip'
+          curl.exe -fLsS --retry 3 https://github.com/kaungkhantko26/kdecord-site/releases/download/v0.2.7/Kdecord-0.2.7-Windows-x64.zip -o $zip
+          if ($LASTEXITCODE -or (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne '4c0a67c32f5bd62bf9252ae2602a432994a5de0fa72d9d315036a03daf5b6941') { throw 'Windows checksum does not match' }
+          $out=Join-Path $env:RUNNER_TEMP 'kdecord'
+          Expand-Archive $zip $out
+          $script=Join-Path $env:RUNNER_TEMP 'pty-smoke.cjs'
+          $marker=Join-Path $env:RUNNER_TEMP 'pty-ok'
+          @'
+          const fs=require("node:fs");
+          const pty=require(process.argv[2]);
+          const marker=process.argv[3];
+          const shell=pty.spawn(process.env.SystemRoot+"\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",["-NoLogo","-NoProfile"],{cwd:process.env.RUNNER_TEMP,name:"xterm-256color",cols:80,rows:24,env:process.env});
+          let data="";
+          const deadline=setTimeout(()=>{shell.kill();process.exit(1);},10000);
+          shell.onData(chunk=>{
+            data+=chunk.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,"");
+            if (data.includes("KDEC"+"ORD-PASS")) {
+              clearTimeout(deadline); fs.writeFileSync(marker,"pass"); shell.kill(); process.exit(0);
+            }
+          });
+          setTimeout(()=>shell.write("Write-Output ('KDEC'+'ORD-PASS')\r"),1000);
+          '@ | Set-Content -Encoding utf8 $script
+          $env:ELECTRON_RUN_AS_NODE='1'
+          $exe=Join-Path $out 'Kdecord/Kdecord.exe'
+          $module=Join-Path $out 'Kdecord/resources/app/node_modules/node-pty'
+          $p=Start-Process -FilePath $exe -ArgumentList @("`"$script`"","`"$module`"","`"$marker`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0 -or !(Test-Path $marker)) { throw 'Packaged Windows terminal smoke test failed' }
