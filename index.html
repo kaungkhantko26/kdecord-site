@@ -79,29 +79,48 @@ print(total)</code></pre><button id="run" class="go">Run sample</button><div id=
    byId('guide-steps').replaceChildren(...guides[os].map(step=>{const li=document.createElement('li');li.textContent=step;return li;}));
    guide.showModal();
  }));
- const repo='https://github.com/kaungkhantko26/Kdecord';
+ const owner='kaungkhantko26';
+ const channels=[
+  {repo:'Kdecord', route:'latest', preview:false},
+  {repo:'kdecord-site', route:'tags/v0.2.3', preview:true}
+ ];
+ function matchingAssets(data,channel) {
+  if(data?.draft!==false||data?.prerelease!==channel.preview||typeof data.tag_name!=='string'||
+     !/^v\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(data.tag_name)||!Array.isArray(data.assets)||
+     (channel.preview && data.tag_name!=='v0.2.3')) return null;
+  const repo='https://github.com/'+owner+'/'+channel.repo, version=data.tag_name.slice(1);
+  function asset(name) {
+   const expected=repo+'/releases/download/'+data.tag_name+'/'+name;
+   return data.assets.some(a=>a?.name===name&&a.browser_download_url===expected&&a.state==='uploaded'&&a.size>0)?expected:null;
+  }
+  const links=[['mac','Apple-Silicon.dmg'],['win','Windows-x64.zip']].map(([key,ext])=>{
+   const name='Kdecord-'+version+'-'+ext;
+   return {key, href:asset(name), checksum:asset(name+'.sha256')};
+  }).filter(a=>a.href);
+  return links.length?{links,version,url:repo+'/releases/tag/'+data.tag_name,preview:channel.preview}:null;
+ }
+ async function fetchRelease(channel) {
+  const url='https://api.github.com/repos/'+owner+'/'+channel.repo+'/releases/'+channel.route;
+  const res=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(6500)});
+  if(res.status===404) return null;
+  if(!res.ok) throw new Error('Release feed unavailable');
+  return matchingAssets(await res.json(),channel);
+ }
  async function checkRelease(){
-  try {
-   const res=await fetch('https://api.github.com/repos/kaungkhantko26/Kdecord/releases/latest',{redirect:'error',signal:AbortSignal.timeout(6500)});
-   if(res.status===404) return;
-   if(!res.ok) throw new Error('Release feed unavailable');
-   const data=await res.json();
-   if(data.draft!==false||data.prerelease!==false||typeof data.tag_name!=='string'||!/^v\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(data.tag_name)||!Array.isArray(data.assets))return;
-   const version=data.tag_name.slice(1), releaseUrl=repo+'/releases/tag/'+data.tag_name;
-   const getAsset=name=>{
-    const valid=repo+'/releases/download/'+data.tag_name+'/'+name;
-    return data.assets.some(asset=>asset?.name===name&&asset.browser_download_url===valid&&asset.state==='uploaded'&&asset.size>0)?valid:null;
-   };
-   function show(id,href){if(!href)return;const a=byId(id);a.href=href;a.hidden=false;}
-   const platformAssets=[['mac','Apple-Silicon.dmg'],['win','Windows-x64.zip']];
-   let count=0;
-   for(const [key,ext] of platformAssets){
-    const filename='Kdecord-'+version+'-'+ext;
-    const found=getAsset(filename); if(!found) continue;
-    show('download-'+key,found); byId('pending-'+key).hidden=true; show('sha-'+key,getAsset(filename+'.sha256')); count++;
-   }
-   if(count){ byId('release-status').textContent='Latest release: v'+version; show('release-notes',releaseUrl); }
-  } catch { byId('release-status').textContent='Couldn’t check downloads right now. Try refreshing the page.'; }
+  const results=await Promise.allSettled(channels.map(fetchRelease));
+  const choice=results.map(r=>r.status==='fulfilled'?r.value:null).find(Boolean);
+  if(!choice){
+    if(results.every(r=>r.status==='rejected')) byId('release-status').textContent='Couldn’t check downloads right now. Try refreshing the page.';
+    return;
+  }
+  function show(id,href){if(!href)return;const a=byId(id);a.href=href;a.hidden=false;}
+  for(const {key,href,checksum} of choice.links){
+    show('download-'+key,href); byId('pending-'+key).hidden=true; show('sha-'+key,checksum);
+  }
+  byId('release-status').textContent=choice.preview
+    ? 'Public preview · v'+choice.version+' · Native testing is pending. The Mac build is not notarized; the Windows build is not distributor-signed.'
+    : 'Latest release: v'+choice.version;
+  show('release-notes',choice.url);
  }
  void checkRelease();
 })();
