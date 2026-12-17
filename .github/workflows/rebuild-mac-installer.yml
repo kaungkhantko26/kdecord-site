@@ -1,0 +1,76 @@
+name: Rebuild Kdecord Mac installer
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Repackage the verified public 0.2.6 application on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          input="$RUNNER_TEMP/original.dmg"
+          src="$RUNNER_TEMP/source-mount"
+          dest="$RUNNER_TEMP/test-mount"
+          mkdir -p "$src" "$dest" output
+          trap 'hdiutil detach "$dest" >/dev/null 2>&1 || true; hdiutil detach "$src" >/dev/null 2>&1 || true' EXIT
+          curl -fLsS --retry 3 https://github.com/kaungkhantko26/kdecord-site/releases/download/v0.2.6/Kdecord-0.2.6-Apple-Silicon.dmg -o "$input"
+          printf '%s  %s\n' c0b3b519e171c785cc50adadda8b9f68a03c7024ea00e779b605df77c13a83cf "$input" | shasum -a 256 -c
+          hdiutil attach -readonly -nobrowse -mountpoint "$src" "$input"
+          test "$(readlink "$src/Applications")" = /Applications
+          test -s "$src/Kdecord.app/Contents/Resources/NextEditor-LICENSE.txt"
+          python3 -m venv "$RUNNER_TEMP/layout-env"
+          source "$RUNNER_TEMP/layout-env/bin/activate"
+          python -m pip install 'dmgbuild==1.6.7' 'ds-store==1.3.4' 'mac-alias==2.2.4'
+          cat > "$RUNNER_TEMP/settings.py" <<'PY'
+          import os
+          image_root = os.path.join(os.environ["RUNNER_TEMP"], "source-mount")
+          app = os.path.join(image_root, "Kdecord.app")
+          files = [app]
+          symlinks = {"Applications": "/Applications"}
+          background = os.path.join(image_root, ".background.png")
+          icon = os.path.join(app, "Contents", "Resources", "Kdecord.icns")
+          icon_locations = {"Kdecord.app": (225, 240), "Applications": (525, 240)}
+          window_rect = ((100, 100), (760, 500))
+          format = "UDZO"
+          default_view = "icon-view"
+          include_icon_view_settings = True
+          icon_size = 120
+          text_size = 14
+          arrange_by = None
+          PY
+          name=Kdecord-0.2.6-Apple-Silicon-Finder-preview.dmg
+          dmgbuild -s "$RUNNER_TEMP/settings.py" "Kdecord Installer" "output/$name"
+          hdiutil verify "output/$name"
+          hdiutil attach -readonly -nobrowse -mountpoint "$dest" "output/$name"
+          test "$(readlink "$dest/Applications")" = /Applications
+          test -s "$dest/Kdecord.app/Contents/Resources/NextEditor-LICENSE.txt"
+          cmp "$src/.background.png" "$dest/.background.png"
+          cmp "$src/Kdecord.app/Contents/MacOS/Electron" "$dest/Kdecord.app/Contents/MacOS/Electron"
+          diff -qr "$src/Kdecord.app/Contents/Resources/app" "$dest/Kdecord.app/Contents/Resources/app"
+          codesign --verify --deep --strict "$dest/Kdecord.app"
+          python - "$dest" <<'PY'
+          import sys
+          from pathlib import Path
+          from ds_store import DSStore
+          from mac_alias import Alias
+          with DSStore.open(str(Path(sys.argv[1]) / ".DS_Store"), "r") as store:
+              options = store["."]["icvp"]
+              assert options["backgroundType"] == 2 and options["iconSize"] == 120
+              assert tuple(store["Kdecord.app"]["Iloc"]) == (225, 240)
+              assert tuple(store["Applications"]["Iloc"]) == (525, 240)
+              assert Alias.from_bytes(options["backgroundImageAlias"]).target.filename == ".background.png"
+          PY
+          (cd output && shasum -a 256 "$name" > "$name.sha256")
+      - name: Store the test installer without changing the public download
+        uses: actions/upload-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: kdecord-mac-installer-preview
+          path: output/
+          if-no-files-found: error
+          retention-days: 14
