@@ -1,0 +1,46 @@
+name: Verify Kdecord 0.2.8 downloads
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-kdecord-028.yml']
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Verify the Mac disk image and ad-hoc code signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/Kdecord"
+          mkdir -p "$root/mount"
+          trap 'hdiutil detach "$root/mount" >/dev/null 2>&1 || true' EXIT
+          curl -fLsS --retry 3 https://github.com/kaungkhantko26/kdecord-site/releases/download/v0.2.8/Kdecord-0.2.8-Apple-Silicon.dmg -o "$root/kdecord.dmg"
+          printf '%s  %s\n' 7adb1e695602257b29e2f88d6c31960548f3d410ab6f03d893bc6f3566a42125 "$root/kdecord.dmg" | shasum -a 256 -c
+          hdiutil verify "$root/kdecord.dmg"
+          hdiutil attach -readonly -nobrowse -mountpoint "$root/mount" "$root/kdecord.dmg"
+          app="$root/mount/Kdecord.app"
+          test "$(readlink "$root/mount/Applications")" = /Applications
+          test -s "$root/mount/.DS_Store"
+          test -s "$root/mount/.background.png"
+          codesign --verify --deep --strict "$app"
+          grep -q 'stage-library' "$app/Contents/Resources/app/workspace.cjs"
+          test -x "$app/Contents/Resources/app/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Verify the Windows archive and folder bridge
+        shell: pwsh
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'kdecord.zip'
+          curl.exe -fLsS --retry 3 https://github.com/kaungkhantko26/kdecord-site/releases/download/v0.2.8/Kdecord-0.2.8-Windows-x64.zip -o $zip
+          if ($LASTEXITCODE -or (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne '48e5514aaefc8c750218e41b99796ba46d838de1f28b668fc4a435465e639c94') { throw 'Windows checksum does not match' }
+          $out=Join-Path $env:RUNNER_TEMP 'preview'
+          Expand-Archive $zip $out
+          $app=Join-Path $out 'Kdecord/resources/app'
+          if ((Get-Content "$app/package.json" -Raw | ConvertFrom-Json).version -ne '0.2.8') { throw 'Packaged version mismatch' }
+          if (!(Select-String -SimpleMatch 'stage-library' "$app/workspace.cjs")) { throw 'Folder bridge missing' }
