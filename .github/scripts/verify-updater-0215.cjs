@@ -42,7 +42,7 @@ const path = require("node:path");
       await launchInstaller({ app:{quit:()=>{quit=true}}, platform:"win32", staged:stage, pid:2147483647, spawnImpl:(cmd,args,opts)=>{ const p=spawn(cmd,args,{...opts,stdio:["ignore","pipe","pipe"]}); p.stdout.on("data",b=>output+=b);p.stderr.on("data",b=>output+=b);p.on("exit",(code,signal)=>{exited={code,signal};console.log("Helper exited",exited,output);});return p;} });
       assert(quit);
       let completed = false;
-      for (let i=0; i<35; i++) {
+      for (let i=0; i<5; i++) {
         await new Promise(r=>setTimeout(r,1000));
         try {
           const installed = JSON.parse(await fs.readFile(path.join(target,"resources/app/package.json"),"utf8"));
@@ -50,7 +50,12 @@ const path = require("node:path");
         } catch {}
         if(exited && exited.code!==0)break;
       }
-      if (!completed) console.error("helper diagnostics",exited,output,await fs.readFile(stage.log,"utf8").catch(()=>"(no helper log)"));
+      if (!completed) {
+        console.error("helper diagnostics",exited,output,await fs.readFile(stage.log,"utf8").catch(()=>"(no helper log)"), stage);
+        for(const dir of [fixture,target,stage.staging,stage.old,stage.stage]) console.error(dir,await fs.readdir(dir).catch(e=>e.message));
+        console.error("installed package",await fs.readFile(path.join(target,"resources/app/package.json"),"utf8").catch(e=>e.message));
+        console.error("previous marker",await fs.readFile(path.join(stage.old,"keep.txt"),"utf8").catch(e=>e.message));
+      }
       assert(completed, "Windows helper did not replace the isolated install and preserve the previous files");
       console.log("PASS: native Windows helper replaced isolated install and retained backup.");
     }
