@@ -39,10 +39,12 @@ const path = require("node:path");
       await fs.copyFile(path.join(process.env.SystemRoot,"System32","where.exe"), path.join(stage.stage,"Kdecord.exe"));
       let quit = false, output = "", exited = null;
       const { spawn } = require("node:child_process");
-      await launchInstaller({ app:{quit:()=>{quit=true}}, platform:"win32", staged:stage, pid:2147483647, spawnImpl:(cmd,args,opts)=>{ const p=spawn(cmd,args,{...opts,stdio:["ignore","pipe","pipe"]}); p.stdout.on("data",b=>output+=b);p.stderr.on("data",b=>output+=b);p.on("exit",(code,signal)=>{exited={code,signal};console.log("Helper exited",exited,output);});return p;} });
+      const parent = spawn(process.execPath,["-e","setTimeout(()=>{},3000)"],{stdio:"ignore",windowsHide:true});
+      await new Promise((resolve,reject)=>{parent.once("spawn",resolve);parent.once("error",reject)});
+      await launchInstaller({ app:{quit:()=>{quit=true}}, platform:"win32", staged:stage, pid:parent.pid, spawnImpl:(cmd,args,opts)=>{ console.log("Launching helper",cmd,args); const p=spawn(cmd,args,{...opts,stdio:["ignore","pipe","pipe"]}); p.stdout.on("data",b=>output+=b);p.stderr.on("data",b=>output+=b);p.on("exit",(code,signal)=>{exited={code,signal};console.log("Helper exited",exited,output);});return p;} });
       assert(quit);
       let completed = false;
-      for (let i=0; i<5; i++) {
+      for (let i=0; i<12; i++) {
         await new Promise(r=>setTimeout(r,1000));
         try {
           const installed = JSON.parse(await fs.readFile(path.join(target,"resources/app/package.json"),"utf8"));
