@@ -1,0 +1,71 @@
+name: Verify Kdecord 0.2.15 downloads
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-kdecord-0215.yml']
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the Mac disk image and ad-hoc code signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/Kdecord"
+          mkdir -p "$root/mount"
+          trap 'hdiutil detach "$root/mount" >/dev/null 2>&1 || true' EXIT
+          curl -fLsS --retry 3 https://github.com/kaungkhantko26/kdecord-site/releases/download/v0.2.15/Kdecord-0.2.15-Apple-Silicon.dmg -o "$root/kdecord.dmg"
+          printf '%s  %s\n' 5cab4ae3057edcd58db3d4dc40a665769750e38d32f51983b548da09cfd01c89 "$root/kdecord.dmg" | shasum -a 256 -c
+          hdiutil verify "$root/kdecord.dmg"
+          hdiutil attach -readonly -nobrowse -mountpoint "$root/mount" "$root/kdecord.dmg"
+          app="$root/mount/Kdecord.app"
+          test "$(readlink "$root/mount/Applications")" = /Applications
+          test -s "$root/mount/.DS_Store"
+          test -s "$root/mount/.background.png"
+          printf '%s  %s\n' 7e3d25abc8409ae6123c21dfd8e2006eea19a01e3f1cee1242ee6a71cd45e030 "$root/mount/.background.png" | shasum -a 256 -c
+          sips -g pixelWidth -g pixelHeight "$root/mount/.background.png"
+          codesign --verify --deep --strict "$app"
+          grep -q 'kdecord-update:settings' "$app/Contents/Resources/app/preload.cjs"
+          package="$app/Contents/Resources/app"
+          grep -Fq 'window.loadURL(host.origin + "/code")' "$package/main.cjs"
+          grep -q 'kdecord-blank-workspace' "$package/editor/assets/workspacePersistence-OvKxpJmW.js"
+          grep -q 'KdiWelcome' "$package/editor/assets/CodeEditor-CV7RkcVM.js"
+          test -s "$package/install-update.cjs"
+          node --check "$package/install-update.cjs"
+          test -x "$app/Contents/Resources/app/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"
+          curl -fLsS --retry 3 https://github.com/kaungkhantko26/kdecord-site/releases/download/v0.2.15/Kdecord-0.2.15-Apple-Silicon.dmg.sha256 -o "$root/asset.sha256"
+          curl -fLsS --retry 3 https://github.com/kaungkhantko26/kdecord-site/releases/download/v0.2.15/Kdecord-0.2.15-Apple-Silicon.dmg.sha256.sig -o "$root/asset.sha256.sig"
+          node .github/scripts/verify-updater-0215.cjs "$package" "$root/kdecord.dmg" "$root/asset.sha256" "$root/asset.sha256.sig" "$RUNNER_TEMP"
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the Windows archive and Settings bridge
+        shell: pwsh
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'kdecord.zip'
+          curl.exe -fLsS --retry 3 https://github.com/kaungkhantko26/kdecord-site/releases/download/v0.2.15/Kdecord-0.2.15-Windows-x64.zip -o $zip
+          if ($LASTEXITCODE -or (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne 'cb362aed6b18d34619f4cb889c6221ddf4589cd8fc9a49f1c6c24c5846b02538') { throw 'Windows checksum does not match' }
+          $out=Join-Path $env:RUNNER_TEMP 'preview'
+          Expand-Archive $zip $out
+          $app=Join-Path $out 'Kdecord/resources/app'
+          if ((Get-Content "$app/package.json" -Raw | ConvertFrom-Json).version -ne '0.2.15') { throw 'Packaged version mismatch' }
+          if (!(Select-String -SimpleMatch 'kdecord-update:settings' "$app/preload.cjs")) { throw 'Folder bridge missing' }
+
+          if (!(Test-Path "$app/install-update.cjs")) { throw 'Missing verified updater' }
+          node --check "$app/install-update.cjs"
+          if ($LASTEXITCODE) { throw 'Updater syntax check failed' }
+          $checksum=Join-Path $env:RUNNER_TEMP 'asset.sha256'
+          $sig=Join-Path $env:RUNNER_TEMP 'asset.sha256.sig'
+          curl.exe -fLsS --retry 3 https://github.com/kaungkhantko26/kdecord-site/releases/download/v0.2.15/Kdecord-0.2.15-Windows-x64.zip.sha256 -o $checksum
+          if ($LASTEXITCODE) { throw 'Missing checksum' }
+          curl.exe -fLsS --retry 3 https://github.com/kaungkhantko26/kdecord-site/releases/download/v0.2.15/Kdecord-0.2.15-Windows-x64.zip.sha256.sig -o $sig
+          if ($LASTEXITCODE) { throw 'Missing signature' }
+          node .github/scripts/verify-updater-0215.cjs $app $zip $checksum $sig $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { throw 'Native update staging failed' }
