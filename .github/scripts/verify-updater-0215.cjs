@@ -7,7 +7,7 @@ const { Readable } = require("node:stream");
 const path = require("node:path");
 (async () => {
   const [packageDir, installer, checksum, signature, temp] = process.argv.slice(2);
-  const { stageUpdate } = require(path.join(packageDir, "install-update.cjs"));
+  const { stageUpdate, launchInstaller } = require(path.join(packageDir, "install-update.cjs"));
   const { releaseFiles } = require(path.join(packageDir, "download-update.cjs"));
   const files = releaseFiles("0.2.15", process.platform, process.arch);
   assert(files);
@@ -33,5 +33,24 @@ const path = require("node:path");
     const pkg = path.join(stage.stage, process.platform === "darwin" ? "Contents/Resources/app/package.json" : "resources/app/package.json");
     assert.strictEqual(JSON.parse(await fs.readFile(pkg,"utf8")).version, "0.2.15");
     console.log("PASS: actual signed native artifact downloaded, extracted and validated without changing installed files.");
+    if (process.platform === "win32") {
+      // Exercise the actual helper on the isolated fixture. Replace the staged GUI
+      // executable with a harmless OS utility so CI does not need an interactive desktop.
+      await fs.copyFile(path.join(process.env.SystemRoot,"System32","where.exe"), path.join(stage.stage,"Kdecord.exe"));
+      let quit = false;
+      await launchInstaller({ app:{quit:()=>{quit=true}}, platform:"win32", staged:stage, pid:2147483647 });
+      assert(quit);
+      let completed = false;
+      for (let i=0; i<90; i++) {
+        await new Promise(r=>setTimeout(r,1000));
+        try {
+          const installed = JSON.parse(await fs.readFile(path.join(target,"resources/app/package.json"),"utf8"));
+          if(installed.version==="0.2.15" && await fs.readFile(path.join(stage.old,"keep.txt"),"utf8")==="previous application"){completed=true;break;}
+        } catch {}
+      }
+      if (!completed) console.error(await fs.readFile(stage.log,"utf8").catch(()=>"(no helper log)"));
+      assert(completed, "Windows helper did not replace the isolated install and preserve the previous files");
+      console.log("PASS: native Windows helper replaced isolated install and retained backup.");
+    }
   } finally { await fs.rm(fixture, { recursive: true, force: true }); }
 })().catch(e=>{ console.error(e); process.exit(1); });
