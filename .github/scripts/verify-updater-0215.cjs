@@ -41,7 +41,7 @@ const path = require("node:path");
       const { spawn } = require("node:child_process");
       const parent = spawn(process.execPath,["-e","setTimeout(()=>{},3000)"],{stdio:"ignore",windowsHide:true});
       await new Promise((resolve,reject)=>{parent.once("spawn",resolve);parent.once("error",reject)});
-      await launchInstaller({ app:{quit:()=>{quit=true}}, platform:"win32", staged:stage, pid:parent.pid, spawnImpl:(cmd,args,opts)=>{ console.log("Launching helper",cmd,args); const p=spawn(cmd,args,{...opts,stdio:["ignore","pipe","pipe"]}); p.stdout.on("data",b=>output+=b);p.stderr.on("data",b=>output+=b);p.on("exit",(code,signal)=>{exited={code,signal};console.log("Helper exited",exited,output);});return p;} });
+      await launchInstaller({ app:{quit:()=>{quit=true}}, platform:"win32", staged:stage, pid:parent.pid, spawnImpl:(cmd,args,opts)=>{ console.log("Launching helper",cmd,args); const p=spawn(cmd,args,{...opts,detached:false,stdio:["ignore","pipe","pipe"]}); p.stdout.on("data",b=>output+=b);p.stderr.on("data",b=>output+=b);p.on("exit",(code,signal)=>{exited={code,signal};console.log("Helper exited",exited,output);});return p;} });
       assert(quit);
       let completed = false;
       for (let i=0; i<12; i++) {
