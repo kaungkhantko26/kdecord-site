@@ -52,5 +52,5 @@ const path = require("node:path");
       assert(completed, "Windows helper did not replace the isolated install and preserve the previous files");
       console.log("PASS: native Windows helper replaced isolated install and retained backup.");
     }
-  } finally { await fs.rm(fixture, { recursive: true, force: true }); }
+  } finally { await fs.rm(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
 })().catch(e=>{ console.error(e); process.exit(1); });
