@@ -37,7 +37,7 @@ const path = require("node:path");
       // The actual native helper executes only a harmless OS utility in this fixture.
       await fs.copyFile(path.join(process.env.SystemRoot,"System32","where.exe"), path.join(stage.stage,"Kdecord.exe"));
       const { spawn } = require("node:child_process");
-      const code='const {launchInstaller}=require(process.argv[2]);launchInstaller({app:{quit:()=>process.exit(0)},platform:"win32",staged:JSON.parse(process.argv[1])}).catch(e=>{console.error(e);process.exit(1)});';
+      const code='const {launchInstaller}=require(process.argv[2]);const staged=JSON.parse(process.argv[1]);const fd=require("fs").openSync(staged.log,"a");launchInstaller({app:{quit:()=>process.exit(0)},platform:"win32",staged,spawnImpl:(cmd,args,opts)=>require("child_process").spawn(cmd,args,{...opts,stdio:["ignore",fd,fd]})}).catch(e=>{console.error(e);process.exit(1)});';
       const parent=spawn(process.execPath,["-e",code,JSON.stringify(stage),path.join(packageDir,"install-update.cjs")],{stdio:"inherit",windowsHide:true});
       const parentStatus=await new Promise((resolve,reject)=>{parent.once("exit",resolve);parent.once("error",reject)});
       assert.strictEqual(parentStatus,0);
