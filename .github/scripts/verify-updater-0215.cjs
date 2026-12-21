@@ -37,18 +37,20 @@ const path = require("node:path");
       // Exercise the actual helper on the isolated fixture. Replace the staged GUI
       // executable with a harmless OS utility so CI does not need an interactive desktop.
       await fs.copyFile(path.join(process.env.SystemRoot,"System32","where.exe"), path.join(stage.stage,"Kdecord.exe"));
-      let quit = false;
-      await launchInstaller({ app:{quit:()=>{quit=true}}, platform:"win32", staged:stage, pid:2147483647 });
+      let quit = false, output = "", exited = null;
+      const { spawn } = require("node:child_process");
+      await launchInstaller({ app:{quit:()=>{quit=true}}, platform:"win32", staged:stage, pid:2147483647, spawnImpl:(cmd,args,opts)=>{ const p=spawn(cmd,args,{...opts,stdio:["ignore","pipe","pipe"]}); p.stdout.on("data",b=>output+=b);p.stderr.on("data",b=>output+=b);p.on("exit",(code,signal)=>{exited={code,signal};console.log("Helper exited",exited,output);});return p;} });
       assert(quit);
       let completed = false;
-      for (let i=0; i<90; i++) {
+      for (let i=0; i<35; i++) {
         await new Promise(r=>setTimeout(r,1000));
         try {
           const installed = JSON.parse(await fs.readFile(path.join(target,"resources/app/package.json"),"utf8"));
           if(installed.version==="0.2.15" && await fs.readFile(path.join(stage.old,"keep.txt"),"utf8")==="previous application"){completed=true;break;}
         } catch {}
+        if(exited && exited.code!==0)break;
       }
-      if (!completed) console.error(await fs.readFile(stage.log,"utf8").catch(()=>"(no helper log)"));
+      if (!completed) console.error("helper diagnostics",exited,output,await fs.readFile(stage.log,"utf8").catch(()=>"(no helper log)"));
       assert(completed, "Windows helper did not replace the isolated install and preserve the previous files");
       console.log("PASS: native Windows helper replaced isolated install and retained backup.");
     }
